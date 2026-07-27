@@ -63,7 +63,7 @@ public class Main {
                 if (i + 1 >= args.length) return null;
 
                 try {
-                    int parsedNum = Integer.parseInt(args[i++]);
+                    int parsedNum = Integer.parseInt(args[++i]);
                     if (parsedNum <= 0) return null;
                     namesLength = parsedNum;
                 } catch (NumberFormatException e) {
@@ -73,7 +73,7 @@ public class Main {
             } else if (arg.equalsIgnoreCase("--zip-comment-text")) {
                 if (i + 1 >= args.length) return null;
 
-                String parsedStr = args[i++];
+                String parsedStr = args[++i];
                 if (parsedStr == null || parsedStr.trim().isEmpty()) return null;
                 zipCommentText = parsedStr;
             }

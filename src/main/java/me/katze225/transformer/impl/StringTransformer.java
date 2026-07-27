@@ -1,452 +1,374 @@
 package me.katze225.transformer.impl;
 
-import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
-
-import me.katze225.utility.NodeUtility;
-
-
-import org.objectweb.asm.FieldVisitor;
+import me.katze225.transformer.ITransformer;
+import me.katze225.utility.BytecodeUtility;
+import me.katze225.utility.StringUtility;
 import org.objectweb.asm.Label;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.commons.GeneratorAdapter;
+import org.objectweb.asm.commons.Method;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.InsnList;
-import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 
-import me.katze225.utility.BytecodeUtility;
-import me.katze225.utility.StringUtility;
-import me.katze225.transformer.ITransformer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class StringTransformer implements ITransformer {
+    private static final int LARGE_METHOD_LIMIT = 4000;
+    private static final int INDEX_MULTIPLIER = 0x45D9F3B;
+    private static final Type STRING_TYPE = Type.getType(String.class);
+    private static final Type THROWABLE_TYPE = Type.getType(Throwable.class);
+    private static final Type STACK_TRACE_ARRAY_TYPE = Type.getType(StackTraceElement[].class);
+    private static final Type STACK_TRACE_TYPE = Type.getType(StackTraceElement.class);
+    private static final Type CHAR_ARRAY_TYPE = Type.getType(char[].class);
+    private static final Method THROWABLE_INIT = new Method("<init>", "()V");
+    private static final Method GET_STACK_TRACE = new Method("getStackTrace", "()[Ljava/lang/StackTraceElement;");
+    private static final Method GET_CLASS_NAME = new Method("getClassName", "()Ljava/lang/String;");
+    private static final Method GET_METHOD_NAME = new Method("getMethodName", "()Ljava/lang/String;");
+    private static final Method STRING_HASH_CODE = new Method("hashCode", "()I");
+    private static final Method STRING_TO_CHAR_ARRAY = new Method("toCharArray", "()[C");
+    private static final Method STRING_INIT_FROM_CHARS = new Method("<init>", "([C)V");
+    private static final Method STRING_INTERN = new Method("intern", "()Ljava/lang/String;");
+    private static final Method ROTATE_LEFT = new Method("rotateLeft", "(II)I");
+    private static final Method ROTATE_RIGHT = new Method("rotateRight", "(II)I");
+
     private String prefix;
 
     @Override
     public void setPrefix(String prefix) {
         this.prefix = prefix;
     }
-    private static final int LARGE_METHOD_LIMIT = 4000;
 
     private static boolean isMethodTooLarge(MethodNode method) {
-        if (method == null || method.instructions == null) {
-            return false;
-        }
-        return method.instructions.size() > LARGE_METHOD_LIMIT;
+        return method != null && method.instructions != null && method.instructions.size() > LARGE_METHOD_LIMIT;
     }
 
-	private static String XOR(int i, int j, String string, int k, int l, char[] s) {
-		StringBuilder sb = new StringBuilder();
-		int i1 = 0;
-		int mix = (i * 31) ^ (j * 17) ^ (k * 13) ^ (l * 7);
-		for(char c : string.toCharArray()) {
-			int idx = Math.floorMod(i1 + mix, s.length);
-			sb.append((char)((((c ^ s[idx]) ^ (i ^ k + i1)) ^ j) ^ l));
-			i1++;
-		}
-		return sb.toString();
-	}
-	
-	private static String EncryptKey(String s, char[] b) {
-		 final char[] charArray = s.toCharArray();
-	        final int i = charArray.length;
-	        for (int n = 0; i > n; ++n) {
-	            final int n2 = n;
-	            final char c = charArray[n2];
-	            char c2 = '\0';
-	            switch (n % 7) {
-	                case 0: {
-	                    c2 = b[0];
-	                    break;
-	                }
-	                case 1: {
-	                    c2 = b[1];
-	                    break;
-	                }
-	                case 2: {
-	                    c2 = b[2];
-	                    break;
-	                }
-	                case 3: {
-	                    c2 = b[3];
-	                    break;
-	                }
-	                case 4: {
-	                    c2 = b[4];
-	                    break;
-	                }
-	                case 5: {
-	                    c2 = b[5];
-	                    break;
-	                }
-	                default: {
-	                    c2 = b[6];
-	                    break;
-	                }
-	            }
-	            charArray[n2] = (char)(c ^ c2);
-	        }
-	        return new String(charArray).intern();
-	}
-	
-	
-	@Override
-	public void modify(ClassNode node) {
-        if ((node.access & ACC_INTERFACE) != 0)
+    private static int buildCallerHash(String owner, String methodName) {
+        return 31 * owner.replace('/', '.').hashCode() + methodName.hashCode();
+    }
+
+    private static int mix(int k1, int k2, int k3, int k4, int callerHash, int index, int length) {
+        int value = Integer.rotateLeft(k1, index & 31);
+        value ^= Integer.rotateRight(k2, (index * 3 + 1) & 31);
+        value += callerHash ^ Integer.rotateLeft(k3, 5);
+        value ^= Integer.rotateRight(k4, 3);
+        value += length * 17;
+        value ^= index * INDEX_MULTIPLIER;
+        value ^= value >>> 16;
+        return value;
+    }
+
+    private static String encrypt(String value, int k1, int k2, int k3, int k4, int callerHash) {
+        char[] input = value.toCharArray();
+        char[] output = new char[input.length];
+        for (int i = 0; i < input.length; i++) {
+            output[i] = (char) (input[i] ^ mix(k1, k2, k3, k4, callerHash, i, input.length));
+        }
+        return new String(output);
+    }
+
+    private String nextMethodName(ClassNode node, String descriptor) {
+        String name;
+        do {
+            name = prefix + StringUtility.randomString(24);
+        } while (BytecodeUtility.getMethod(node, name, descriptor) != null);
+        return name;
+    }
+
+    private String buildDescriptor(int dummyBefore, int dummyAfter) {
+        StringBuilder builder = new StringBuilder("(");
+        for (int i = 0; i < dummyBefore; i++) {
+            builder.append('I');
+        }
+        builder.append("IILjava/lang/String;II");
+        for (int i = 0; i < dummyAfter; i++) {
+            builder.append('I');
+        }
+        builder.append(")Ljava/lang/String;");
+        return builder.toString();
+    }
+
+    private InsnList buildDecryptCall(ClassNode node,
+                                      String methodName,
+                                      String descriptor,
+                                      String original,
+                                      int callerHash,
+                                      int dummyBefore,
+                                      int dummyAfter) {
+        int k1 = RANDOM.nextInt();
+        int k2 = RANDOM.nextInt();
+        int k3 = RANDOM.nextInt();
+        int k4 = RANDOM.nextInt();
+
+        InsnList instructions = new InsnList();
+        for (int i = 0; i < dummyBefore; i++) {
+            instructions.add(BytecodeUtility.newIntegerNode(RANDOM.nextInt()));
+        }
+        instructions.add(BytecodeUtility.newIntegerNode(k1));
+        instructions.add(BytecodeUtility.newIntegerNode(k2));
+        instructions.add(new LdcInsnNode(encrypt(original, k1, k2, k3, k4, callerHash)));
+        instructions.add(BytecodeUtility.newIntegerNode(k3));
+        instructions.add(BytecodeUtility.newIntegerNode(k4));
+        for (int i = 0; i < dummyAfter; i++) {
+            instructions.add(BytecodeUtility.newIntegerNode(RANDOM.nextInt()));
+        }
+        instructions.add(new MethodInsnNode(INVOKESTATIC, node.name, methodName, descriptor, false));
+        return instructions;
+    }
+
+    private void addDecryptMethod(ClassNode node, String methodName, String descriptor, int dummyBefore) {
+        MethodNode methodNode = new MethodNode(ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC, methodName, descriptor, null, null);
+        GeneratorAdapter adapter = new GeneratorAdapter(methodNode, methodNode.access, methodNode.name, methodNode.desc);
+
+        int key1Arg = dummyBefore;
+        int key2Arg = dummyBefore + 1;
+        int payloadArg = dummyBefore + 2;
+        int key3Arg = dummyBefore + 3;
+        int key4Arg = dummyBefore + 4;
+
+        int stackVar = adapter.newLocal(STACK_TRACE_ARRAY_TYPE);
+        int callerVar = adapter.newLocal(STACK_TRACE_TYPE);
+        int callerHashVar = adapter.newLocal(Type.INT_TYPE);
+        int inputVar = adapter.newLocal(CHAR_ARRAY_TYPE);
+        int outputVar = adapter.newLocal(CHAR_ARRAY_TYPE);
+        int indexVar = adapter.newLocal(Type.INT_TYPE);
+        int mixVar = adapter.newLocal(Type.INT_TYPE);
+
+        adapter.visitCode();
+        adapter.newInstance(THROWABLE_TYPE);
+        adapter.dup();
+        adapter.invokeConstructor(THROWABLE_TYPE, THROWABLE_INIT);
+        adapter.invokeVirtual(THROWABLE_TYPE, GET_STACK_TRACE);
+        adapter.storeLocal(stackVar);
+
+        adapter.loadLocal(stackVar);
+        adapter.arrayLength();
+        Label useFirstElement = adapter.newLabel();
+        Label afterCallerLoad = adapter.newLabel();
+        adapter.push(1);
+        adapter.ifICmp(GeneratorAdapter.LE, useFirstElement);
+        adapter.loadLocal(stackVar);
+        adapter.push(1);
+        adapter.arrayLoad(STACK_TRACE_TYPE);
+        adapter.storeLocal(callerVar);
+        adapter.goTo(afterCallerLoad);
+
+        adapter.mark(useFirstElement);
+        adapter.loadLocal(stackVar);
+        adapter.push(0);
+        adapter.arrayLoad(STACK_TRACE_TYPE);
+        adapter.storeLocal(callerVar);
+        adapter.mark(afterCallerLoad);
+
+        adapter.loadLocal(callerVar);
+        adapter.invokeVirtual(STACK_TRACE_TYPE, GET_CLASS_NAME);
+        adapter.invokeVirtual(STRING_TYPE, STRING_HASH_CODE);
+        adapter.push(31);
+        adapter.math(GeneratorAdapter.MUL, Type.INT_TYPE);
+        adapter.loadLocal(callerVar);
+        adapter.invokeVirtual(STACK_TRACE_TYPE, GET_METHOD_NAME);
+        adapter.invokeVirtual(STRING_TYPE, STRING_HASH_CODE);
+        adapter.math(GeneratorAdapter.ADD, Type.INT_TYPE);
+        adapter.storeLocal(callerHashVar);
+
+        adapter.loadArg(payloadArg);
+        adapter.invokeVirtual(STRING_TYPE, STRING_TO_CHAR_ARRAY);
+        adapter.storeLocal(inputVar);
+
+        adapter.loadLocal(inputVar);
+        adapter.arrayLength();
+        adapter.newArray(Type.CHAR_TYPE);
+        adapter.storeLocal(outputVar);
+
+        adapter.push(0);
+        adapter.storeLocal(indexVar);
+
+        Label loopStart = adapter.newLabel();
+        Label loopEnd = adapter.newLabel();
+        adapter.mark(loopStart);
+        adapter.loadLocal(indexVar);
+        adapter.loadLocal(inputVar);
+        adapter.arrayLength();
+        adapter.ifICmp(GeneratorAdapter.GE, loopEnd);
+
+        adapter.loadArg(key1Arg);
+        adapter.loadLocal(indexVar);
+        adapter.push(31);
+        adapter.math(GeneratorAdapter.AND, Type.INT_TYPE);
+        adapter.invokeStatic(Type.getType(Integer.class), ROTATE_LEFT);
+        adapter.storeLocal(mixVar);
+
+        adapter.loadLocal(mixVar);
+        adapter.loadArg(key2Arg);
+        adapter.loadLocal(indexVar);
+        adapter.push(3);
+        adapter.math(GeneratorAdapter.MUL, Type.INT_TYPE);
+        adapter.push(1);
+        adapter.math(GeneratorAdapter.ADD, Type.INT_TYPE);
+        adapter.push(31);
+        adapter.math(GeneratorAdapter.AND, Type.INT_TYPE);
+        adapter.invokeStatic(Type.getType(Integer.class), ROTATE_RIGHT);
+        adapter.math(GeneratorAdapter.XOR, Type.INT_TYPE);
+        adapter.storeLocal(mixVar);
+
+        adapter.loadLocal(mixVar);
+        adapter.loadLocal(callerHashVar);
+        adapter.loadArg(key3Arg);
+        adapter.push(5);
+        adapter.invokeStatic(Type.getType(Integer.class), ROTATE_LEFT);
+        adapter.math(GeneratorAdapter.XOR, Type.INT_TYPE);
+        adapter.math(GeneratorAdapter.ADD, Type.INT_TYPE);
+        adapter.storeLocal(mixVar);
+
+        adapter.loadLocal(mixVar);
+        adapter.loadArg(key4Arg);
+        adapter.push(3);
+        adapter.invokeStatic(Type.getType(Integer.class), ROTATE_RIGHT);
+        adapter.math(GeneratorAdapter.XOR, Type.INT_TYPE);
+        adapter.storeLocal(mixVar);
+
+        adapter.loadLocal(mixVar);
+        adapter.loadLocal(inputVar);
+        adapter.arrayLength();
+        adapter.push(17);
+        adapter.math(GeneratorAdapter.MUL, Type.INT_TYPE);
+        adapter.math(GeneratorAdapter.ADD, Type.INT_TYPE);
+        adapter.storeLocal(mixVar);
+
+        adapter.loadLocal(mixVar);
+        adapter.loadLocal(indexVar);
+        adapter.push(INDEX_MULTIPLIER);
+        adapter.math(GeneratorAdapter.MUL, Type.INT_TYPE);
+        adapter.math(GeneratorAdapter.XOR, Type.INT_TYPE);
+        adapter.storeLocal(mixVar);
+
+        adapter.loadLocal(mixVar);
+        adapter.loadLocal(mixVar);
+        adapter.push(16);
+        adapter.math(GeneratorAdapter.USHR, Type.INT_TYPE);
+        adapter.math(GeneratorAdapter.XOR, Type.INT_TYPE);
+        adapter.storeLocal(mixVar);
+
+        adapter.loadLocal(outputVar);
+        adapter.loadLocal(indexVar);
+        adapter.loadLocal(inputVar);
+        adapter.loadLocal(indexVar);
+        adapter.arrayLoad(Type.CHAR_TYPE);
+        adapter.loadLocal(mixVar);
+        adapter.math(GeneratorAdapter.XOR, Type.INT_TYPE);
+        adapter.visitInsn(I2C);
+        adapter.arrayStore(Type.CHAR_TYPE);
+
+        adapter.iinc(indexVar, 1);
+        adapter.goTo(loopStart);
+        adapter.mark(loopEnd);
+
+        adapter.newInstance(STRING_TYPE);
+        adapter.dup();
+        adapter.loadLocal(outputVar);
+        adapter.invokeConstructor(STRING_TYPE, STRING_INIT_FROM_CHARS);
+        adapter.invokeVirtual(STRING_TYPE, STRING_INTERN);
+        adapter.returnValue();
+        adapter.endMethod();
+
+        node.methods.add(methodNode);
+    }
+
+    @Override
+    public void modify(ClassNode node) {
+        if ((node.access & ACC_INTERFACE) != 0 || node.methods == null || node.methods.isEmpty()) {
             return;
-	try {
-		if(node.methods != null && node.methods.size() > 0) {
-			
-			Map<String, String> privateStaticStrings = new HashMap<>();
-			List<FieldNode> fieldsToRemove = new ArrayList<>();
-			
-			for (FieldNode field : node.fields) {
-				if ((field.access & ACC_PRIVATE) != 0 && (field.access & ACC_STATIC) != 0 
-					&& field.desc.equals("Ljava/lang/String;") && field.value instanceof String) {
-					privateStaticStrings.put(field.name, (String) field.value);
-					fieldsToRemove.add(field);
-				}
-			}
-			
-			String key = prefix + StringUtility.randomString(100);
-			Random ran = RANDOM;
-			char[] key2 = new char[] {(char) ran.nextInt(126), (char) ran.nextInt(126), (char) ran.nextInt(126)
-					, (char) ran.nextInt(126), (char) ran.nextInt(126), (char) ran.nextInt(126), (char) ran.nextInt(126)};
-			AtomicBoolean used = new AtomicBoolean(false);
-			
-			String NAME3 = prefix + StringUtility.randomString(40);
-			
-			{
-				FieldVisitor fieldVisitor = node.visitField(ACC_STATIC | ACC_SYNTHETIC, NAME3, "[C", null, null);
-				fieldVisitor.visitEnd();
-				}
-			
-			String name = StringUtility.randomString(40);
-			StringBuilder descBuilder = new StringBuilder("(");
-			int dummyBefore = RANDOM.nextInt(4);
-			for (int i = 0; i < dummyBefore; i++) {
-				descBuilder.append("I");
-			}
-			int baseParamStart = dummyBefore;
-			descBuilder.append("IILjava/lang/String;II");
-			int dummyAfter = RANDOM.nextInt(4);
-			for (int i = 0; i < dummyAfter; i++) {
-				descBuilder.append("I");
-			}
-			descBuilder.append(")Ljava/lang/String;");
-			String descriptor = descBuilder.toString();
-			
-			for(MethodNode mn : node.methods) {
-				if (mn.name.equals(name) && descriptor.equals(mn.desc)) {
-					continue;
-				}
-                if (isMethodTooLarge(mn)) {
+        }
+
+        try {
+            Map<String, String> privateStaticStrings = new HashMap<>();
+            List<FieldNode> fieldsToRemove = new ArrayList<>();
+
+            for (FieldNode field : node.fields) {
+                if ((field.access & ACC_PRIVATE) != 0
+                        && (field.access & ACC_STATIC) != 0
+                        && "Ljava/lang/String;".equals(field.desc)
+                        && field.value instanceof String value) {
+                    privateStaticStrings.put(field.name, value);
+                    fieldsToRemove.add(field);
+                }
+            }
+
+            int dummyBefore = RANDOM.nextInt(4);
+            int dummyAfter = RANDOM.nextInt(4);
+            String descriptor = buildDescriptor(dummyBefore, dummyAfter);
+            String decryptMethodName = nextMethodName(node, descriptor);
+            boolean used = false;
+
+            for (MethodNode method : node.methods) {
+                if (method.name.equals(decryptMethodName) && method.desc.equals(descriptor)) {
                     continue;
                 }
-				if (mn.instructions == null || mn.instructions.size() == 0) {
-					continue;
-				}
-				
-				BytecodeUtility.forEach(mn.instructions, insn -> {
-					if (insn instanceof FieldInsnNode) {
-						FieldInsnNode fieldInsn = (FieldInsnNode) insn;
-						if (fieldInsn.getOpcode() == GETSTATIC && fieldInsn.owner.equals(node.name) 
-							&& privateStaticStrings.containsKey(fieldInsn.name)) {
-							String s = privateStaticStrings.get(fieldInsn.name);
-							int k1 = RANDOM.nextInt();
-							int k2 = RANDOM.nextInt();
-							int k3 = RANDOM.nextInt();
-							int k4 = RANDOM.nextInt();
-							InsnList il = new InsnList();
-							for (int i = 0; i < dummyBefore; i++) {
-								il.add(new LdcInsnNode(RANDOM.nextInt()));
-							}
-							il.add(new LdcInsnNode(k1));
-							il.add(new LdcInsnNode(k2));
-							il.add(new LdcInsnNode(XOR(k1, k2, s, k3, k4, key.toCharArray())));
-							il.add(new LdcInsnNode(k3));
-							il.add(new LdcInsnNode(k4));
-							for (int i = 0; i < dummyAfter; i++) {
-								il.add(new LdcInsnNode(RANDOM.nextInt()));
-							}
-							il.add(new MethodInsnNode(INVOKESTATIC, node.name, name, descriptor, false));
-							mn.instructions.insert(fieldInsn, il);
-							mn.instructions.remove(fieldInsn);
-							used.set(true);
-						}
-					}
-				});
-				
-				BytecodeUtility.<LdcInsnNode>forEach(mn.instructions, LdcInsnNode.class, ldc -> {
-					if (ldc.cst instanceof String) {
-						int k1 = RANDOM.nextInt();
-						int k2 = RANDOM.nextInt();
-						int k3 = RANDOM.nextInt();
-						int k4 = RANDOM.nextInt();
-						String s = (String)ldc.cst;
-						InsnList il = new InsnList();
-						for (int i = 0; i < dummyBefore; i++) {
-							il.add(new LdcInsnNode(RANDOM.nextInt()));
-						}
-						il.add(new LdcInsnNode(k1));
-						il.add(new LdcInsnNode(k2));
-						il.add(new LdcInsnNode(XOR(k1, k2, s, k3, k4, key.toCharArray())));
-						il.add(new LdcInsnNode(k3));
-						il.add(new LdcInsnNode(k4));
-						for (int i = 0; i < dummyAfter; i++) {
-							il.add(new LdcInsnNode(RANDOM.nextInt()));
-						}
-						il.add(new MethodInsnNode(INVOKESTATIC, node.name, name, descriptor, false));
-						mn.instructions.insert(ldc, il);
-						mn.instructions.remove(ldc);
-						used.set(true);
-					}
-				});
-			}
-			
-			for (FieldNode field : fieldsToRemove) {
-				node.fields.remove(field);
-			}
+                if (method.instructions == null || method.instructions.size() == 0 || isMethodTooLarge(method)) {
+                    continue;
+                }
 
-			if (!used.get()) {
-				return;
-			}
-			
-			{
-			MethodVisitor methodVisitor = node.visitMethod(ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC, name, descriptor, null, null);
-			methodVisitor.visitCode();
-			Label label0 = new Label();
-			methodVisitor.visitLabel(label0);
-			methodVisitor.visitTypeInsn(NEW, "java/lang/StringBuilder");
-			methodVisitor.visitInsn(DUP);
-			methodVisitor.visitMethodInsn(INVOKESPECIAL, "java/lang/StringBuilder", "<init>", "()V", false);
-			methodVisitor.visitVarInsn(ASTORE, baseParamStart + 5);
-			Label label1 = new Label();
-			methodVisitor.visitLabel(label1);
-			methodVisitor.visitInsn(ICONST_0);
-			methodVisitor.visitVarInsn(ISTORE, baseParamStart + 6);
-			Label label1a = new Label();
-			methodVisitor.visitLabel(label1a);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 0);
-			methodVisitor.visitIntInsn(BIPUSH, 31);
-			methodVisitor.visitInsn(IMUL);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 1);
-			methodVisitor.visitIntInsn(BIPUSH, 17);
-			methodVisitor.visitInsn(IMUL);
-			methodVisitor.visitInsn(IXOR);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 3);
-			methodVisitor.visitIntInsn(BIPUSH, 13);
-			methodVisitor.visitInsn(IMUL);
-			methodVisitor.visitInsn(IXOR);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 4);
-			methodVisitor.visitIntInsn(BIPUSH, 7);
-			methodVisitor.visitInsn(IMUL);
-			methodVisitor.visitInsn(IXOR);
-			methodVisitor.visitVarInsn(ISTORE, baseParamStart + 11);
-			Label label2 = new Label();
-			methodVisitor.visitLabel(label2);
-			methodVisitor.visitVarInsn(ALOAD, baseParamStart + 2);
-			methodVisitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "toCharArray", "()[C", false);
-			methodVisitor.visitInsn(DUP);
-			methodVisitor.visitVarInsn(ASTORE, baseParamStart + 10);
-			methodVisitor.visitInsn(ARRAYLENGTH);
-			methodVisitor.visitVarInsn(ISTORE, baseParamStart + 9);
-			methodVisitor.visitInsn(ICONST_0);
-			methodVisitor.visitVarInsn(ISTORE, baseParamStart + 8);
-			Label label3 = new Label();
-			methodVisitor.visitJumpInsn(GOTO, label3);
-			Label label4 = new Label();
-			methodVisitor.visitLabel(label4);
-			methodVisitor.visitVarInsn(ALOAD, baseParamStart + 10);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 8);
-			methodVisitor.visitInsn(CALOAD);
-			methodVisitor.visitVarInsn(ISTORE, baseParamStart + 7);
-			Label label5 = new Label();
-			methodVisitor.visitLabel(label5);
-			methodVisitor.visitVarInsn(ALOAD, baseParamStart + 5);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 7);
-			methodVisitor.visitFieldInsn(GETSTATIC, node.name, NAME3, "[C");
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 6);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 11);
-			methodVisitor.visitInsn(IADD);
-			methodVisitor.visitFieldInsn(GETSTATIC, node.name, NAME3, "[C");
-			methodVisitor.visitInsn(ARRAYLENGTH);
-			methodVisitor.visitInsn(DUP);
-			methodVisitor.visitVarInsn(ISTORE, baseParamStart + 12);
-			methodVisitor.visitInsn(IREM);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 12);
-			methodVisitor.visitInsn(IADD);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 12);
-			methodVisitor.visitInsn(IREM);
-			methodVisitor.visitInsn(CALOAD);
-			methodVisitor.visitInsn(IXOR);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 0);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 3);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 6);
-			methodVisitor.visitInsn(IADD);
-			methodVisitor.visitInsn(IXOR);
-			methodVisitor.visitInsn(IXOR);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 1);
-			methodVisitor.visitInsn(IXOR);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 4);
-			methodVisitor.visitInsn(IXOR);
-			methodVisitor.visitInsn(I2C);
-			methodVisitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append", "(C)Ljava/lang/StringBuilder;", false);
-			methodVisitor.visitInsn(POP);
-			Label label6 = new Label();
-			methodVisitor.visitLabel(label6);
-			methodVisitor.visitIincInsn(baseParamStart + 6, 1);
-			Label label7 = new Label();
-			methodVisitor.visitLabel(label7);
-			methodVisitor.visitIincInsn(baseParamStart + 8, 1);
-			methodVisitor.visitLabel(label3);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 8);
-			methodVisitor.visitVarInsn(ILOAD, baseParamStart + 9);
-			methodVisitor.visitJumpInsn(IF_ICMPLT, label4);
-			Label label8 = new Label();
-			methodVisitor.visitLabel(label8);
-			methodVisitor.visitVarInsn(ALOAD, baseParamStart + 5);
-			methodVisitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "toString", "()Ljava/lang/String;", false);
-			methodVisitor.visitInsn(ARETURN);
-			Label label9 = new Label();
-			methodVisitor.visitLabel(label9);
-			methodVisitor.visitMaxs(6, baseParamStart + 13);
-			methodVisitor.visitEnd();
-		}
-			{
-				{
-			    	//MethodVisitor methodVisitor = node.visitMethod(ACC_PRIVATE | ACC_STATIC, NAME2, "()V", null, null);
-					MethodNode methodVisitor = new MethodNode();
-					methodVisitor.visitCode();
-					methodVisitor.visitLdcInsn(EncryptKey(key, key2));
-					methodVisitor.visitInsn(ICONST_M1);
-					Label label0 = new Label();
-					methodVisitor.visitJumpInsn(GOTO, label0);
-					Label label1 = new Label();
-					methodVisitor.visitLabel(label1);
-					methodVisitor.visitFrame(Opcodes.F_SAME1, 0, null, 1, new Object[] {"java/lang/String"});
-					
-					
-					methodVisitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "toCharArray", "()[C", false);
-					methodVisitor.visitFieldInsn(PUTSTATIC, node.name, NAME3, "[C");
-					
-				//	methodVisitor.visitVarInsn(ASTORE, 1);
-					
-					Label label2 = new Label();
-					methodVisitor.visitJumpInsn(GOTO, label2);
-					methodVisitor.visitLabel(label0);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 0, new Object[] {}, 2, new Object[] {"java/lang/String", Opcodes.INTEGER});
-					methodVisitor.visitInsn(SWAP);
-					methodVisitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "toCharArray", "()[C", false);
-					methodVisitor.visitInsn(DUP);
-					methodVisitor.visitInsn(ARRAYLENGTH);
-					methodVisitor.visitInsn(SWAP);
-					methodVisitor.visitInsn(ICONST_0);
-					methodVisitor.visitVarInsn(ISTORE, 0);
-					Label label3 = new Label();
-					methodVisitor.visitJumpInsn(GOTO, label3);
-					Label label4 = new Label();
-					methodVisitor.visitLabel(label4);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 3, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C"});
-					methodVisitor.visitInsn(DUP);
-					methodVisitor.visitVarInsn(ILOAD, 0);
-					Label label5 = new Label();
-					methodVisitor.visitLabel(label5);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 5, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER});
-					methodVisitor.visitInsn(DUP2);
-					methodVisitor.visitInsn(CALOAD);
-					methodVisitor.visitVarInsn(ILOAD, 0);
-					methodVisitor.visitIntInsn(BIPUSH, 7);
-					methodVisitor.visitInsn(IREM);
-					Label label6 = new Label();
-					Label label7 = new Label();
-					Label label8 = new Label();
-					Label label9 = new Label();
-					Label label10 = new Label();
-					Label label11 = new Label();
-					Label label12 = new Label();
-					methodVisitor.visitTableSwitchInsn(0, 5, label12, new Label[] { label6, label7, label8, label9, label10, label11 });
-					methodVisitor.visitLabel(label6);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 6, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER, Opcodes.INTEGER});
-					methodVisitor.visitIntInsn(BIPUSH, key2[0]);
-					Label label13 = new Label();
-					methodVisitor.visitJumpInsn(GOTO, label13);
-					methodVisitor.visitLabel(label7);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 6, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER, Opcodes.INTEGER});
-					methodVisitor.visitIntInsn(BIPUSH, key2[1]);
-					methodVisitor.visitJumpInsn(GOTO, label13);
-					methodVisitor.visitLabel(label8);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 6, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER, Opcodes.INTEGER});
-					methodVisitor.visitIntInsn(BIPUSH, key2[2]);
-					methodVisitor.visitJumpInsn(GOTO, label13);
-					methodVisitor.visitLabel(label9);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 6, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER, Opcodes.INTEGER});
-					methodVisitor.visitIntInsn(BIPUSH, key2[3]);
-					methodVisitor.visitJumpInsn(GOTO, label13);
-					methodVisitor.visitLabel(label10);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 6, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER, Opcodes.INTEGER});
-					methodVisitor.visitIntInsn(BIPUSH, key2[4]);
-					methodVisitor.visitJumpInsn(GOTO, label13);
-					methodVisitor.visitLabel(label11);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 6, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER, Opcodes.INTEGER});
-					methodVisitor.visitIntInsn(BIPUSH, key2[5]);
-					methodVisitor.visitJumpInsn(GOTO, label13);
-					methodVisitor.visitLabel(label12);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 6, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER, Opcodes.INTEGER});
-					methodVisitor.visitIntInsn(BIPUSH, key2[6]);
-					methodVisitor.visitLabel(label13);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 7, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C", "[C", Opcodes.INTEGER, Opcodes.INTEGER, Opcodes.INTEGER});
-					methodVisitor.visitInsn(IXOR);
-					methodVisitor.visitInsn(I2C);
-					methodVisitor.visitInsn(CASTORE);
-					methodVisitor.visitIincInsn(0, 1);
-					methodVisitor.visitLabel(label3);
-					methodVisitor.visitFrame(Opcodes.F_FULL, 1, new Object[] {Opcodes.INTEGER}, 3, new Object[] {Opcodes.INTEGER, Opcodes.INTEGER, "[C"});
-					methodVisitor.visitInsn(SWAP);
-					methodVisitor.visitInsn(DUP_X1);
-					methodVisitor.visitVarInsn(ILOAD, 0);
-					methodVisitor.visitJumpInsn(IF_ICMPGT, label4);
-					methodVisitor.visitTypeInsn(NEW, "java/lang/String");
-					methodVisitor.visitInsn(DUP_X1);
-					methodVisitor.visitInsn(SWAP);
-					methodVisitor.visitMethodInsn(INVOKESPECIAL, "java/lang/String", "<init>", "([C)V", false);
-					methodVisitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "intern", "()Ljava/lang/String;", false);
-					methodVisitor.visitInsn(SWAP);
-					methodVisitor.visitInsn(POP);
-					methodVisitor.visitInsn(SWAP);
-					methodVisitor.visitInsn(POP);
-					methodVisitor.visitJumpInsn(GOTO, label1);
-					methodVisitor.visitLabel(label2);
-					methodVisitor.visitFrame(Opcodes.F_CHOP,1, null, 0, null);
-				//	methodVisitor.visitVarInsn(ALOAD, 1);
-				//	methodVisitor.visitInsn(RETURN);
-					
-					 MethodNode clInit = NodeUtility.getMethod(node, "<clinit>");
-		             if (clInit == null) {
-		                 clInit = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, new String[0]);
-		                 node.methods.add(clInit);
-		             }
-		             if (clInit.instructions == null)
-		                 clInit.instructions = new InsnList();
-		             
-		             
-		             if (clInit.instructions == null || clInit.instructions.getFirst() == null) {
-		                 clInit.instructions.add(methodVisitor.instructions);
-		                 clInit.instructions.add(new InsnNode(Opcodes.RETURN));
-		             } else {
-		                 clInit.instructions.insertBefore(clInit.instructions.getFirst(), methodVisitor.instructions);
-		             }
-					
-					
-				}
-			}
+                int callerHash = buildCallerHash(node.name, method.name);
+
+                final boolean[] methodUsed = {false};
+                BytecodeUtility.forEach(method.instructions, instruction -> {
+                    if (instruction instanceof FieldInsnNode fieldInsn
+                            && fieldInsn.getOpcode() == GETSTATIC
+                            && fieldInsn.owner.equals(node.name)
+                            && privateStaticStrings.containsKey(fieldInsn.name)) {
+                        InsnList replacement = buildDecryptCall(
+                                node,
+                                decryptMethodName,
+                                descriptor,
+                                privateStaticStrings.get(fieldInsn.name),
+                                callerHash,
+                                dummyBefore,
+                                dummyAfter
+                        );
+                        method.instructions.insert(fieldInsn, replacement);
+                        method.instructions.remove(fieldInsn);
+                        methodUsed[0] = true;
+                    }
+                });
+
+                BytecodeUtility.forEach(method.instructions, LdcInsnNode.class, ldc -> {
+                    if (ldc.cst instanceof String value) {
+                        InsnList replacement = buildDecryptCall(
+                                node,
+                                decryptMethodName,
+                                descriptor,
+                                value,
+                                callerHash,
+                                dummyBefore,
+                                dummyAfter
+                        );
+                        method.instructions.insert(ldc, replacement);
+                        method.instructions.remove(ldc);
+                        methodUsed[0] = true;
+                    }
+                });
+
+                used |= methodUsed[0];
             }
-        } catch (Exception ex) {
-            ex.printStackTrace();
+
+            for (FieldNode field : fieldsToRemove) {
+                node.fields.remove(field);
+            }
+
+            if (!used) {
+                return;
+            }
+
+            addDecryptMethod(node, decryptMethodName, descriptor, dummyBefore);
+        } catch (Exception exception) {
+            exception.printStackTrace();
         }
-	}
+    }
 }

@@ -5,7 +5,8 @@ import me.katze225.object.ObfuscatorSettings;
 import me.katze225.transformer.ITransformer;
 import me.katze225.transformer.impl.BooleansTransformer;
 import me.katze225.transformer.impl.DispatcherTransformer;
-import me.katze225.transformer.impl.ExpressionTransformer;
+import me.katze225.transformer.impl.FlowConditionTransformer;
+import me.katze225.transformer.impl.FlowExceptionTransformer;
 import me.katze225.transformer.impl.NumbersTransformer;
 import me.katze225.transformer.impl.ShuffleTransformer;
 import me.katze225.transformer.impl.StringTransformer;
@@ -36,6 +37,7 @@ public class Obfuscator {
     @Getter
     private String prefix;
     private Map<String, ClassNode> classes = new HashMap<>();
+    private Map<String, byte[]> originalClassBytes = new HashMap<>();
     private static final int CLASS_READER_FLAGS = ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES;
 
     public Obfuscator(ObfuscatorSettings settings) {
@@ -63,10 +65,12 @@ public class Obfuscator {
         jarFile.stream().forEach(entry -> {
             try {
                 if (entry.getName().endsWith(".class")) {
-                    final ClassReader classReader = new ClassReader(jarFile.getInputStream(entry));
+                    final byte[] classBytes = toByteArray(jarFile.getInputStream(entry));
+                    final ClassReader classReader = new ClassReader(classBytes);
                     final ClassNode classNode = new ClassNode();
                     classReader.accept(classNode, CLASS_READER_FLAGS);
                     classes.put(classNode.name, classNode);
+                    originalClassBytes.put(classNode.name, classBytes);
                 }
             } catch (final Exception e) {
                 e.printStackTrace();
@@ -109,7 +113,8 @@ public class Obfuscator {
             transformers.add(new BooleansTransformer());
         }
         if (settings.isEnabledFlow()) {
-            transformers.add(new ExpressionTransformer());
+            transformers.add(new FlowConditionTransformer());
+            transformers.add(new FlowExceptionTransformer());
         }
         if (settings.isEnabledDispatcher()) {
             transformers.add(new DispatcherTransformer());
@@ -127,24 +132,24 @@ public class Obfuscator {
             if (!Files.exists(inputPath)) {
                 throw new IOException("Input JAR file not found: " + settings.getInputPath());
             }
-            JarFile inputJar = new JarFile(settings.getInputPath());
             
-            inputJar.stream().forEach(entry -> {
-                try {
-                    if (!entry.getName().endsWith(".class") && !entry.isDirectory()) {
-                        jarOut.putNextEntry(new ZipEntry(entry.getName()));
-                        jarOut.write(toByteArray(inputJar.getInputStream(entry)));
-                        jarOut.closeEntry();
+            try (JarFile inputJar = new JarFile(settings.getInputPath())) {
+                inputJar.stream().forEach(entry -> {
+                    try {
+                        if (!entry.getName().endsWith(".class") && !entry.isDirectory()) {
+                            jarOut.putNextEntry(new ZipEntry(entry.getName()));
+                            jarOut.write(toByteArray(inputJar.getInputStream(entry)));
+                            jarOut.closeEntry();
+                        }
+                    } catch (IOException e) {
+                        e.printStackTrace();
                     }
-                } catch (IOException e) {
-                    e.printStackTrace();
-                }
-            });
-            inputJar.close();
+                });
+            }
 
             for (ClassNode classNode : classes.values()) {
                 stripFrames(classNode);
-                ClassWriter classWriter = new CustomClassWriter(ClassWriter.COMPUTE_MAXS);
+                ClassWriter classWriter = new CustomClassWriter(ClassWriter.COMPUTE_FRAMES);
                 try {
                     classNode.accept(classWriter);
                     final JarEntry jarEntry = new JarEntry(classNode.name.concat(".class"));
@@ -154,6 +159,20 @@ public class Obfuscator {
                 } catch (Exception e) {
                     System.err.println("Error writing class: " + classNode.name);
                     e.printStackTrace();
+                    try {
+                        byte[] originalBytes = originalClassBytes.get(classNode.name);
+                        if (originalBytes == null) {
+                            throw new IllegalStateException("Missing original bytes");
+                        }
+                        final JarEntry jarEntry = new JarEntry(classNode.name.concat(".class"));
+                        jarOut.putNextEntry(jarEntry);
+                        jarOut.write(originalBytes);
+                        jarOut.closeEntry();
+                        System.err.println("Fallback to original class successful: " + classNode.name);
+                    } catch (Exception fallbackException) {
+                        System.err.println("Fallback write failed for class: " + classNode.name);
+                        fallbackException.printStackTrace();
+                    }
                 }
             }
 
@@ -170,11 +189,12 @@ public class Obfuscator {
         }
         for (MethodNode method : classNode.methods) {
             if (method.instructions != null) {
-                method.instructions.forEach(insn -> {
+                org.objectweb.asm.tree.AbstractInsnNode[] insns = method.instructions.toArray();
+                for (org.objectweb.asm.tree.AbstractInsnNode insn : insns) {
                     if (insn instanceof org.objectweb.asm.tree.FrameNode) {
                         method.instructions.remove(insn);
                     }
-                });
+                }
             }
         }
     }
