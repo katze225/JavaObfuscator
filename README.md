@@ -79,38 +79,7 @@ public class Test {
 }
 ```
 
-## Usage
-Requires Java 21+ to run/build. Output JARs target Java 7+.
-
-```bash
-java -jar JavaObfuscator.jar <input.jar> <output.jar> [options]
-```
-
-Without transformer flags, all transformers are enabled.
-
-- `--names-length <n>` — identifier length (default: 40)
-- `--numbers` — number obfuscation
-- `--strings` — string encryption
-- `--booleans` — boolean obfuscation
-- `--expression` — inline expressions
-- `--flow` — control-flow obfuscation (`FlowCondition` + `FlowException`)
-- `--dispatcher` — dispatcher pattern
-- `--shuffle` — shuffle fields and methods
-- `--field-access` — field accessors
-- `--trash` — junk code
-- `--zip-comment` — add ZIP comment
-- `--zip-comment-text <text>` — custom ZIP comment
-- `--seed <n>` — deterministic output
-- `--classpath <path>` / `--libs <path>` — extra JARs or dirs for stack map frames (repeatable, supports `dir/*`)
-
-### Dependencies
-Looks in `libs/` and `lib/` next to the input jar for dependencies. If it can't find Paper/Bukkit API, pass it with `--libs`:
-
-```bash
-java -jar JavaObfuscator.jar input.jar output.jar --libs path/to/libs
-```
-
-### Examples
+## Examples
 
 Paper/Bukkit plugin:
 
