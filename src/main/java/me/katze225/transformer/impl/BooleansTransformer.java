@@ -14,10 +14,16 @@ import java.util.*;
 public class BooleansTransformer implements ITransformer {
     private static final int LARGE_METHOD_LIMIT = 4000;
     private String prefix;
+    private int nameLength = 24;
 
     @Override
     public void setPrefix(String prefix) {
         this.prefix = prefix;
+    }
+
+    @Override
+    public void setNameLength(int nameLength) {
+        this.nameLength = nameLength;
     }
 
     @Override
@@ -38,10 +44,10 @@ public class BooleansTransformer implements ITransformer {
         }
 
         boolean used = false;
-        String MNAME = prefix + StringUtility.randomString(40);
+        String MNAME = prefix + StringUtility.randomString(nameLength);
         String desc = "(III)I";
         int xor = RANDOM.nextInt();
-        String FNAME1 = StringUtility.randomString(40);
+        String FNAME1 = StringUtility.randomString(nameLength);
         
         for (MethodNode method : classNode.methods) {
             if ((method.access & Opcodes.ACC_SYNTHETIC) != 0) {

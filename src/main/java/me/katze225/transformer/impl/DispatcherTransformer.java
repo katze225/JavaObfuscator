@@ -32,10 +32,16 @@ public class DispatcherTransformer implements ITransformer {
     private static final int LARGE_METHOD_LIMIT = 4000;
 
     private String prefix;
+    private int nameLength = 24;
 
     @Override
     public void setPrefix(String prefix) {
         this.prefix = prefix;
+    }
+
+    @Override
+    public void setNameLength(int nameLength) {
+        this.nameLength = nameLength;
     }
 
     private static boolean isMethodTooLarge(MethodNode method) {
@@ -405,7 +411,7 @@ public class DispatcherTransformer implements ITransformer {
     private String nextUniqueName(Set<String> used, String desc) {
         String name;
         do {
-            name = prefix + StringUtility.randomString(32);
+            name = prefix + StringUtility.randomString(nameLength);
         } while (used.contains(methodKey(name, desc)));
         return name;
     }

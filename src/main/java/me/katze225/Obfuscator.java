@@ -5,6 +5,8 @@ import me.katze225.object.ObfuscatorSettings;
 import me.katze225.transformer.ITransformer;
 import me.katze225.transformer.impl.BooleansTransformer;
 import me.katze225.transformer.impl.DispatcherTransformer;
+import me.katze225.transformer.impl.ExpressionTransformer;
+import me.katze225.transformer.impl.FieldAccessTransformer;
 import me.katze225.transformer.impl.FlowConditionTransformer;
 import me.katze225.transformer.impl.FlowExceptionTransformer;
 import me.katze225.transformer.impl.NumbersTransformer;
@@ -42,16 +44,22 @@ public class Obfuscator {
 
     public Obfuscator(ObfuscatorSettings settings) {
         this.settings = settings;
+        if (settings.getSeed() != null) {
+            ITransformer.RANDOM.setSeed(settings.getSeed());
+            StringUtility.setSeed(settings.getSeed());
+        }
         this.prefix = StringUtility.randomPrefix();
     }
 
-    public void run() {
+    public boolean run() {
         try {
             loadClasses();
             applyTransformers();
             writeOutput();
+            return true;
         } catch (Exception e) {
             e.printStackTrace();
+            return false;
         }
     }
 
@@ -84,6 +92,7 @@ public class Obfuscator {
         List<ITransformer> transformers = buildTransformers();
         for (ITransformer transformer : transformers) {
             transformer.setPrefix(prefix);
+            transformer.setNameLength(settings.getNamesLength());
         }
         for (ITransformer transformer : transformers) {
             System.out.println("Applying " + transformer.getClass().getSimpleName() + "...");
@@ -102,6 +111,9 @@ public class Obfuscator {
         List<ITransformer> transformers = new ArrayList<>();
         if (settings.isEnabledTrash()) {
             transformers.add(new TrashTransformer());
+        }
+        if (settings.isEnabledExpression()) {
+            transformers.add(new ExpressionTransformer());
         }
         if (settings.isEnabledString()) {
             transformers.add(new StringTransformer());
@@ -122,6 +134,9 @@ public class Obfuscator {
         if (settings.isEnabledShuffle()) {
             transformers.add(new ShuffleTransformer());
         }
+        if (settings.isEnabledFieldAccess()) {
+            transformers.add(new FieldAccessTransformer());
+        }
         return transformers;
     }
 
@@ -136,7 +151,8 @@ public class Obfuscator {
             try (JarFile inputJar = new JarFile(settings.getInputPath())) {
                 inputJar.stream().forEach(entry -> {
                     try {
-                        if (!entry.getName().endsWith(".class") && !entry.isDirectory()) {
+                        if (!entry.getName().endsWith(".class") && !entry.isDirectory()
+                                && !isSignatureEntry(entry.getName())) {
                             jarOut.putNextEntry(new ZipEntry(entry.getName()));
                             jarOut.write(toByteArray(inputJar.getInputStream(entry)));
                             jarOut.closeEntry();
@@ -181,6 +197,15 @@ public class Obfuscator {
             }
         }
         System.out.println("JAR file written successfully");
+    }
+
+    private static boolean isSignatureEntry(String name) {
+        String upper = name.toUpperCase();
+        if (!upper.startsWith("META-INF/")) {
+            return false;
+        }
+        return upper.endsWith(".SF") || upper.endsWith(".RSA")
+                || upper.endsWith(".DSA") || upper.endsWith(".EC");
     }
 
     private void stripFrames(ClassNode classNode) {

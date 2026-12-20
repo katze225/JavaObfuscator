@@ -39,3 +39,6 @@ bin/
 *.zip
 *.tar.gz
 *.rar
+
+# Eclipse
+.factorypath

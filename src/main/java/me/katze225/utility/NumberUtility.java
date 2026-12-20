@@ -33,6 +33,6 @@ public class NumberUtility {
                 return (Integer)ldcInsnNode.cst;
             }
         }
-        return 0;
+        throw new IllegalArgumentException("Not an integer constant instruction: " + ain);
     }
 }

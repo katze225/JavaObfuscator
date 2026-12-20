@@ -3,16 +3,16 @@
 Java obfuscator with Minecraft plugins supports. 
 Based on [ColonialObfuscator](https://github.com/ColonialBuilders/ColonialObfuscator)
 
-> ⚠️ NOTE: It’s quite stable on Java 7–25 and works very well with Minecraft Paper plugins. I’m unlikely to actively maintain it further.
-
 ## Features
 
 - **String Encryption** - Encrypts string constants with XOR-based encryption
 - **Number Obfuscation** - Obfuscates integer, long, float, and double constants
 - **Boolean Obfuscation** - Transforms boolean values with complex expressions
+- **Expression Obfuscation** - Rewrites int/boolean constants as inline arithmetic expressions
 - **Flow Obfuscation** - Creates complex control flow patterns
 - **Dispatcher** - Converts methods to use dispatcher pattern
 - **Shuffle** - Randomizes order of fields and methods
+- **Field Access** - Redirects field reads/writes through generated accessor methods
 
 ## Obfuscation
 Before:

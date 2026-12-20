@@ -19,9 +19,12 @@ public class Main {
 
         System.out.println("// by @core2k21 (tg)");
         System.out.println("Starting... ");
-        obfuscator.run();
-
-        System.out.println("Done!");
+        if (obfuscator.run()) {
+            System.out.println("Done!");
+        } else {
+            System.err.println("Obfuscation failed.");
+            System.exit(1);
+        }
     }
 
     private static ObfuscatorSettings parseArgs(String[] args) {
@@ -43,8 +46,11 @@ public class Main {
         boolean enabledFlow = false;
         boolean enabledDispatcher = false;
         boolean enabledShuffle = false;
+        boolean enabledFieldAccess = false;
         boolean enabledTrash = false;
+        boolean enabledExpression = false;
         boolean enabledZipComment = false;
+        Long seed = null;
 
         for (int i = 2; i < args.length; i++) {
             String arg = args[i];
@@ -76,6 +82,15 @@ public class Main {
                 String parsedStr = args[++i];
                 if (parsedStr == null || parsedStr.trim().isEmpty()) return null;
                 zipCommentText = parsedStr;
+            } else if (arg.equalsIgnoreCase("--seed")) {
+                if (i + 1 >= args.length) return null;
+
+                try {
+                    seed = Long.parseLong(args[++i]);
+                } catch (NumberFormatException e) {
+                    printUsage("Invalid number for --seed");
+                    return null;
+                }
             }
 
             // без параметров
@@ -97,19 +112,29 @@ public class Main {
             } else if (arg.equalsIgnoreCase("--shuffle")) {
                 enabledShuffle = true;
                 anyTransformerSpecified = true;
+            } else if (arg.equalsIgnoreCase("--field-access")) {
+                enabledFieldAccess = true;
+                anyTransformerSpecified = true;
             } else if (arg.equalsIgnoreCase("--trash")) {
                 enabledTrash = true;
+                anyTransformerSpecified = true;
+            } else if (arg.equalsIgnoreCase("--expression")) {
+                enabledExpression = true;
                 anyTransformerSpecified = true;
             } else if (arg.equalsIgnoreCase("--zip-comment")) {
                 enabledZipComment = true;
                 anyTransformerSpecified = true;
+            } else if (!arg.equalsIgnoreCase("--names-length")
+                    && !arg.equalsIgnoreCase("--zip-comment-text")
+                    && !arg.equalsIgnoreCase("--seed")) {
+                printUsage("Unknown option: " + arg);
+                return null;
             }
         }
 
         boolean enableAll = !anyTransformerSpecified;
 
         return new ObfuscatorSettings(
-                "none",
                 namesLength,
                 inputPath,
                 outputPath,
@@ -119,9 +144,12 @@ public class Main {
                 enableAll || enabledFlow,
                 enableAll || enabledDispatcher,
                 enableAll || enabledShuffle,
+                enableAll || enabledFieldAccess,
                 enableAll || enabledTrash,
+                enableAll || enabledExpression,
                 enableAll || enabledZipComment,
-                zipCommentText
+                zipCommentText,
+                seed
         );
     }
 
@@ -143,9 +171,12 @@ public class Main {
         System.out.println("  --flow                  Flow (complex boolean return expressions)");
         System.out.println("  --dispatcher            Dispatcher");
         System.out.println("  --shuffle               Shuffle");
+        System.out.println("  --field-access          FieldAccess (field access through accessors)");
         System.out.println("  --trash                 Trash");
+        System.out.println("  --expression            Expression (inline complex constant expressions)");
         System.out.println("  --zip-comment           ZipComment (jar comment)");
         System.out.println("  --zip-comment-text <t>  Zip comment text");
+        System.out.println("  --seed <n>              Seed for reproducible output (default: random)");
         System.out.println("If no transformer options are provided, all transformers are enabled.");
     }
 }

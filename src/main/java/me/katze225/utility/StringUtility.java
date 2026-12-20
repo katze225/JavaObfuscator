@@ -5,6 +5,10 @@ import java.util.Random;
 public class StringUtility {
     private static final Random RANDOM = new Random();
 
+    public static void setSeed(long seed) {
+        RANDOM.setSeed(seed);
+    }
+
     public static String randomString(int length) {
         StringBuilder sb = new StringBuilder();
         String alphabet = "абвгдежзийклмнопрстуфхцчшщъыьэюяАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ" +

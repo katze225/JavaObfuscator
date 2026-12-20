@@ -10,10 +10,16 @@ import java.util.List;
 
 public class TrashTransformer implements ITransformer {
     private String prefix;
+    private int nameLength = 24;
 
     @Override
     public void setPrefix(String prefix) {
         this.prefix = prefix;
+    }
+
+    @Override
+    public void setNameLength(int nameLength) {
+        this.nameLength = nameLength;
     }
 
     @Override
@@ -27,6 +33,9 @@ public class TrashTransformer implements ITransformer {
             if (method.name.equals("<init>") || method.name.equals("<clinit>")) {
                 continue;
             }
+            if ((method.access & (ACC_ABSTRACT | ACC_NATIVE)) != 0) {
+                continue;
+            }
             // Check if it's a method with no arguments
             if (method.desc.startsWith("()")) {
                 noArgMethods.add(method);
@@ -38,6 +47,9 @@ public class TrashTransformer implements ITransformer {
                 continue;
             }
             if ((method.access & ACC_ABSTRACT) != 0 || (method.access & ACC_NATIVE) != 0) {
+                continue;
+            }
+            if (method.name.equals("<init>") || method.name.equals("<clinit>")) {
                 continue;
             }
 
@@ -116,7 +128,8 @@ public class TrashTransformer implements ITransformer {
                 }
             } else if (!currentIsStatic) {
                 list.add(new VarInsnNode(ALOAD, 0)); // push 'this'
-                list.add(new MethodInsnNode(INVOKEVIRTUAL, classNode.name, target.name, target.desc, false));
+                int opcode = (target.access & ACC_PRIVATE) != 0 ? INVOKESPECIAL : INVOKEVIRTUAL;
+                list.add(new MethodInsnNode(opcode, classNode.name, target.name, target.desc, false));
                 if (!target.desc.endsWith(")V")) {
                     list.add(new InsnNode(getPopOpcode(target.desc)));
                 }
@@ -134,7 +147,7 @@ public class TrashTransformer implements ITransformer {
             int valBreak = valLimit - 1000 - RANDOM.nextInt(1000);
             
             int localId = method.maxLocals++;
-            String varName = prefix + StringUtility.randomString(10);
+            String varName = prefix + StringUtility.randomString(nameLength);
             
             LabelNode startWhile = new LabelNode();
             LabelNode endWhile = new LabelNode();
@@ -170,9 +183,6 @@ public class TrashTransformer implements ITransformer {
     }
 
     private int getPopOpcode(String desc) {
-        if (desc.endsWith("D") || desc.endsWith("J")) {
-            return POP2;
-        }
-        return POP;
+        return org.objectweb.asm.Type.getReturnType(desc).getSize() == 2 ? POP2 : POP;
     }
 }

@@ -24,15 +24,7 @@ public class StringTransformer implements ITransformer {
     private static final int LARGE_METHOD_LIMIT = 4000;
     private static final int INDEX_MULTIPLIER = 0x45D9F3B;
     private static final Type STRING_TYPE = Type.getType(String.class);
-    private static final Type THROWABLE_TYPE = Type.getType(Throwable.class);
-    private static final Type STACK_TRACE_ARRAY_TYPE = Type.getType(StackTraceElement[].class);
-    private static final Type STACK_TRACE_TYPE = Type.getType(StackTraceElement.class);
     private static final Type CHAR_ARRAY_TYPE = Type.getType(char[].class);
-    private static final Method THROWABLE_INIT = new Method("<init>", "()V");
-    private static final Method GET_STACK_TRACE = new Method("getStackTrace", "()[Ljava/lang/StackTraceElement;");
-    private static final Method GET_CLASS_NAME = new Method("getClassName", "()Ljava/lang/String;");
-    private static final Method GET_METHOD_NAME = new Method("getMethodName", "()Ljava/lang/String;");
-    private static final Method STRING_HASH_CODE = new Method("hashCode", "()I");
     private static final Method STRING_TO_CHAR_ARRAY = new Method("toCharArray", "()[C");
     private static final Method STRING_INIT_FROM_CHARS = new Method("<init>", "([C)V");
     private static final Method STRING_INTERN = new Method("intern", "()Ljava/lang/String;");
@@ -40,10 +32,16 @@ public class StringTransformer implements ITransformer {
     private static final Method ROTATE_RIGHT = new Method("rotateRight", "(II)I");
 
     private String prefix;
+    private int nameLength = 24;
 
     @Override
     public void setPrefix(String prefix) {
         this.prefix = prefix;
+    }
+
+    @Override
+    public void setNameLength(int nameLength) {
+        this.nameLength = nameLength;
     }
 
     private static boolean isMethodTooLarge(MethodNode method) {
@@ -77,7 +75,7 @@ public class StringTransformer implements ITransformer {
     private String nextMethodName(ClassNode node, String descriptor) {
         String name;
         do {
-            name = prefix + StringUtility.randomString(24);
+            name = prefix + StringUtility.randomString(nameLength);
         } while (BytecodeUtility.getMethod(node, name, descriptor) != null);
         return name;
     }
@@ -87,7 +85,7 @@ public class StringTransformer implements ITransformer {
         for (int i = 0; i < dummyBefore; i++) {
             builder.append('I');
         }
-        builder.append("IILjava/lang/String;II");
+        builder.append("IIILjava/lang/String;II");
         for (int i = 0; i < dummyAfter; i++) {
             builder.append('I');
         }
@@ -111,6 +109,7 @@ public class StringTransformer implements ITransformer {
         for (int i = 0; i < dummyBefore; i++) {
             instructions.add(BytecodeUtility.newIntegerNode(RANDOM.nextInt()));
         }
+        instructions.add(BytecodeUtility.newIntegerNode(callerHash));
         instructions.add(BytecodeUtility.newIntegerNode(k1));
         instructions.add(BytecodeUtility.newIntegerNode(k2));
         instructions.add(new LdcInsnNode(encrypt(original, k1, k2, k3, k4, callerHash)));
@@ -127,14 +126,13 @@ public class StringTransformer implements ITransformer {
         MethodNode methodNode = new MethodNode(ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC, methodName, descriptor, null, null);
         GeneratorAdapter adapter = new GeneratorAdapter(methodNode, methodNode.access, methodNode.name, methodNode.desc);
 
-        int key1Arg = dummyBefore;
-        int key2Arg = dummyBefore + 1;
-        int payloadArg = dummyBefore + 2;
-        int key3Arg = dummyBefore + 3;
-        int key4Arg = dummyBefore + 4;
+        int callerArg = dummyBefore;
+        int key1Arg = dummyBefore + 1;
+        int key2Arg = dummyBefore + 2;
+        int payloadArg = dummyBefore + 3;
+        int key3Arg = dummyBefore + 4;
+        int key4Arg = dummyBefore + 5;
 
-        int stackVar = adapter.newLocal(STACK_TRACE_ARRAY_TYPE);
-        int callerVar = adapter.newLocal(STACK_TRACE_TYPE);
         int callerHashVar = adapter.newLocal(Type.INT_TYPE);
         int inputVar = adapter.newLocal(CHAR_ARRAY_TYPE);
         int outputVar = adapter.newLocal(CHAR_ARRAY_TYPE);
@@ -142,40 +140,7 @@ public class StringTransformer implements ITransformer {
         int mixVar = adapter.newLocal(Type.INT_TYPE);
 
         adapter.visitCode();
-        adapter.newInstance(THROWABLE_TYPE);
-        adapter.dup();
-        adapter.invokeConstructor(THROWABLE_TYPE, THROWABLE_INIT);
-        adapter.invokeVirtual(THROWABLE_TYPE, GET_STACK_TRACE);
-        adapter.storeLocal(stackVar);
-
-        adapter.loadLocal(stackVar);
-        adapter.arrayLength();
-        Label useFirstElement = adapter.newLabel();
-        Label afterCallerLoad = adapter.newLabel();
-        adapter.push(1);
-        adapter.ifICmp(GeneratorAdapter.LE, useFirstElement);
-        adapter.loadLocal(stackVar);
-        adapter.push(1);
-        adapter.arrayLoad(STACK_TRACE_TYPE);
-        adapter.storeLocal(callerVar);
-        adapter.goTo(afterCallerLoad);
-
-        adapter.mark(useFirstElement);
-        adapter.loadLocal(stackVar);
-        adapter.push(0);
-        adapter.arrayLoad(STACK_TRACE_TYPE);
-        adapter.storeLocal(callerVar);
-        adapter.mark(afterCallerLoad);
-
-        adapter.loadLocal(callerVar);
-        adapter.invokeVirtual(STACK_TRACE_TYPE, GET_CLASS_NAME);
-        adapter.invokeVirtual(STRING_TYPE, STRING_HASH_CODE);
-        adapter.push(31);
-        adapter.math(GeneratorAdapter.MUL, Type.INT_TYPE);
-        adapter.loadLocal(callerVar);
-        adapter.invokeVirtual(STACK_TRACE_TYPE, GET_METHOD_NAME);
-        adapter.invokeVirtual(STRING_TYPE, STRING_HASH_CODE);
-        adapter.math(GeneratorAdapter.ADD, Type.INT_TYPE);
+        adapter.loadArg(callerArg);
         adapter.storeLocal(callerHashVar);
 
         adapter.loadArg(payloadArg);

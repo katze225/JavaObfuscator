@@ -6,7 +6,6 @@ import lombok.Getter;
 @Getter
 @AllArgsConstructor
 public class ObfuscatorSettings {
-    private String mainClass;
     private int namesLength;
 
     // files
@@ -20,7 +19,12 @@ public class ObfuscatorSettings {
     private boolean enabledFlow;
     private boolean enabledDispatcher;
     private boolean enabledShuffle;
+    private boolean enabledFieldAccess;
     private boolean enabledTrash;
+    private boolean enabledExpression;
     private boolean enabledZipComment;
     private String zipCommentText;
+
+    // null means a random seed
+    private Long seed;
 }
