@@ -104,7 +104,7 @@ Without transformer flags, all transformers are enabled.
 - `--classpath <path>` / `--libs <path>` — extra JARs or dirs for stack map frames (repeatable, supports `dir/*`)
 
 ### Dependencies
-Looks for `libs/` and `lib/` next to the input JAR, plus the system classpath, to resolve external class hierarchy (Paper/Bukkit API etc.). If that's not enough, point `--libs` at the folder with your dependency JARs:
+Looks in `libs/` and `lib/` next to the input jar for dependencies. If it can't find Paper/Bukkit API, pass it with `--libs`:
 
 ```bash
 java -jar JavaObfuscator.jar input.jar output.jar --libs path/to/libs
