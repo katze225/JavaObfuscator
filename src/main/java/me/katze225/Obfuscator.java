@@ -19,19 +19,26 @@ import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodNode;
 
+import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 public class Obfuscator {
     @Getter
@@ -40,10 +47,17 @@ public class Obfuscator {
     private String prefix;
     private Map<String, ClassNode> classes = new HashMap<>();
     private Map<String, byte[]> originalClassBytes = new HashMap<>();
+    private final Map<String, ClassInfo> classInfoCache = new HashMap<>();
+    private final Set<String> missingClassInfo = new HashSet<>();
+    private final Map<String, ClassLocation> classPathIndex = new HashMap<>();
+    private final Map<String, ZipFile> openZipFiles = new HashMap<>();
+    private final Set<String> warnedMissingTypes = new HashSet<>();
+    private int missingTypeWarnings = 0;
     private static final int CLASS_READER_FLAGS = ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES;
 
     public Obfuscator(ObfuscatorSettings settings) {
         this.settings = settings;
+        indexClasspath();
         if (settings.getSeed() != null) {
             ITransformer.RANDOM.setSeed(settings.getSeed());
             StringUtility.setSeed(settings.getSeed());
@@ -56,6 +70,10 @@ public class Obfuscator {
             loadClasses();
             applyTransformers();
             writeOutput();
+            if (!missingClassInfo.isEmpty()) {
+                System.err.println("[WARN] Frame resolution: " + missingClassInfo.size()
+                        + " external class(es) could not be resolved; pass --classpath/--libs if verification fails");
+            }
             return true;
         } catch (Exception e) {
             e.printStackTrace();
@@ -234,6 +252,289 @@ public class Obfuscator {
         return buffer.toByteArray();
     }
 
+    private void indexClasspath() {
+        List<File> entries = new ArrayList<>();
+        boolean explicitClasspath = settings.getClasspath() != null && !settings.getClasspath().isEmpty();
+        if (settings.getClasspath() != null) {
+            for (String spec : settings.getClasspath()) {
+                addClasspathSpec(spec, entries);
+            }
+        }
+        boolean siblingLibsFound = false;
+        String systemClasspath = System.getProperty("java.class.path");
+        if (systemClasspath != null) {
+            for (String part : systemClasspath.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+                if (!part.isEmpty()) {
+                    entries.add(new File(part));
+                }
+            }
+        }
+        File input = new File(settings.getInputPath()).getAbsoluteFile();
+        File parent = input.getParentFile();
+        if (parent != null) {
+            for (String sub : new String[]{"libs", "lib"}) {
+                File dir = new File(parent, sub);
+                if (dir.isDirectory()) {
+                    File[] files = dir.listFiles();
+                    if (files != null) {
+                        for (File file : files) {
+                            if (file.isFile() && file.getName().toLowerCase().endsWith(".jar")) {
+                                entries.add(file);
+                                siblingLibsFound = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (File entry : entries) {
+            addClasspathEntry(entry);
+        }
+        if (!explicitClasspath && !siblingLibsFound) {
+            System.err.println("[WARN] No libraries specified (use --classpath or --libs). "
+                    + "Stack map frame resolution may fall back to java/lang/Object for external classes.");
+        }
+    }
+
+    private void addClasspathSpec(String spec, List<File> entries) {
+        if (spec == null || spec.trim().isEmpty()) {
+            return;
+        }
+        File direct = new File(spec);
+        if (direct.exists()) {
+            entries.add(direct);
+            return;
+        }
+        for (String part : spec.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            if (part.endsWith("*")) {
+                File dir = new File(part.substring(0, part.length() - 1));
+                File[] files = dir.listFiles();
+                if (files != null) {
+                    for (File file : files) {
+                        if (file.isFile() && file.getName().toLowerCase().endsWith(".jar")) {
+                            entries.add(file);
+                        }
+                    }
+                }
+            } else {
+                entries.add(new File(part));
+            }
+        }
+    }
+
+    private void addClasspathEntry(File entry) {
+        if (entry == null || !entry.exists()) {
+            return;
+        }
+        if (entry.isDirectory()) {
+            indexDirectory(entry);
+            return;
+        }
+        String name = entry.getName().toLowerCase();
+        if (name.endsWith(".jar") || name.endsWith(".zip")) {
+            indexJar(entry);
+        }
+    }
+
+    private void indexDirectory(File dir) {
+        List<File> stack = new ArrayList<>();
+        stack.add(dir);
+        while (!stack.isEmpty()) {
+            File current = stack.remove(stack.size() - 1);
+            File[] files = current.listFiles();
+            if (files == null) {
+                continue;
+            }
+            for (File file : files) {
+                if (file.isDirectory()) {
+                    stack.add(file);
+                } else if (file.getName().endsWith(".class")) {
+                    String rel = dir.toPath().relativize(file.toPath()).toString().replace(File.separatorChar, '/');
+                    String internalName = rel.substring(0, rel.length() - 6);
+                    classPathIndex.putIfAbsent(internalName, new ClassLocation(file, null, false));
+                } else {
+                    String lower = file.getName().toLowerCase();
+                    if (lower.endsWith(".jar") || lower.endsWith(".zip")) {
+                        indexJar(file);
+                    }
+                }
+            }
+        }
+    }
+
+    private void indexJar(File jar) {
+        try (ZipFile zipFile = new ZipFile(jar)) {
+            Enumeration<? extends ZipEntry> entries = zipFile.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                String name = entry.getName();
+                if (entry.isDirectory() || !name.endsWith(".class")) {
+                    continue;
+                }
+                if (name.startsWith("META-INF/") || name.endsWith("module-info.class")) {
+                    continue;
+                }
+                String internalName = name.substring(0, name.length() - 6);
+                classPathIndex.putIfAbsent(internalName, new ClassLocation(jar, name, true));
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private byte[] loadExternalClassBytes(String internalName) {
+        try (java.io.InputStream in = ClassLoader.getSystemResourceAsStream(internalName + ".class")) {
+            if (in != null) {
+                return toByteArray(in);
+            }
+        } catch (Exception ignored) {
+        }
+        ClassLocation location = classPathIndex.get(internalName);
+        if (location == null) {
+            return null;
+        }
+        try {
+            if (!location.inZip) {
+                return Files.readAllBytes(location.file.toPath());
+            }
+            String key = location.file.getAbsolutePath();
+            ZipFile zipFile = openZipFiles.get(key);
+            if (zipFile == null) {
+                zipFile = new ZipFile(location.file);
+                openZipFiles.put(key, zipFile);
+            }
+            ZipEntry entry = zipFile.getEntry(location.entryName);
+            if (entry == null) {
+                return null;
+            }
+            try (java.io.InputStream in = zipFile.getInputStream(entry)) {
+                return toByteArray(in);
+            }
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private ClassInfo getClassInfo(String internalName) {
+        if (internalName == null || internalName.startsWith("[")) {
+            return null;
+        }
+        if ("java/lang/Object".equals(internalName)) {
+            return new ClassInfo(null, Collections.emptyList());
+        }
+        ClassNode node = classes.get(internalName);
+        if (node != null) {
+            return new ClassInfo(node.superName, node.interfaces == null ? Collections.emptyList() : node.interfaces);
+        }
+        ClassInfo cached = classInfoCache.get(internalName);
+        if (cached != null) {
+            return cached;
+        }
+        if (missingClassInfo.contains(internalName)) {
+            return null;
+        }
+        byte[] bytes = loadExternalClassBytes(internalName);
+        if (bytes == null) {
+            missingClassInfo.add(internalName);
+            return null;
+        }
+        ClassInfo info = parseClassInfo(bytes);
+        if (info == null) {
+            missingClassInfo.add(internalName);
+            return null;
+        }
+        classInfoCache.put(internalName, info);
+        return info;
+    }
+
+    private ClassInfo parseClassInfo(byte[] bytes) {
+        try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes))) {
+            if (in.readInt() != 0xCAFEBABE) {
+                return null;
+            }
+            in.readUnsignedShort();
+            in.readUnsignedShort();
+            int constantPoolCount = in.readUnsignedShort();
+            Map<Integer, String> utf8 = new HashMap<>();
+            Map<Integer, Integer> classNames = new HashMap<>();
+            for (int i = 1; i < constantPoolCount; i++) {
+                int tag = in.readUnsignedByte();
+                switch (tag) {
+                    case 1 -> utf8.put(i, in.readUTF());
+                    case 3, 4, 9, 10, 11, 12, 17, 18 -> in.skipBytes(4);
+                    case 5, 6 -> {
+                        in.skipBytes(8);
+                        i++;
+                    }
+                    case 7 -> classNames.put(i, in.readUnsignedShort());
+                    case 8, 16, 19, 20 -> in.skipBytes(2);
+                    case 15 -> in.skipBytes(3);
+                    default -> {
+                        return null;
+                    }
+                }
+            }
+            in.readUnsignedShort();
+            in.readUnsignedShort();
+            int superIndex = in.readUnsignedShort();
+            String superName = null;
+            if (superIndex != 0) {
+                Integer nameIndex = classNames.get(superIndex);
+                if (nameIndex != null) {
+                    superName = utf8.get(nameIndex);
+                }
+            }
+            int interfaceCount = in.readUnsignedShort();
+            List<String> interfaces = new ArrayList<>(interfaceCount);
+            for (int i = 0; i < interfaceCount; i++) {
+                int ifaceIndex = in.readUnsignedShort();
+                Integer nameIndex = classNames.get(ifaceIndex);
+                if (nameIndex != null) {
+                    String ifaceName = utf8.get(nameIndex);
+                    if (ifaceName != null) {
+                        interfaces.add(ifaceName);
+                    }
+                }
+            }
+            return new ClassInfo(superName, interfaces);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void warnMissingType(String type) {
+        if (missingTypeWarnings >= 10 || !warnedMissingTypes.add(type)) {
+            return;
+        }
+        missingTypeWarnings++;
+        System.err.println("[WARN] Could not resolve " + type
+                + " for stack map frame computation; pass --classpath with dependency jars if verification fails");
+    }
+
+    private static final class ClassInfo {
+        private final String superName;
+        private final List<String> interfaces;
+
+        private ClassInfo(String superName, List<String> interfaces) {
+            this.superName = superName;
+            this.interfaces = interfaces;
+        }
+    }
+
+    private static final class ClassLocation {
+        private final File file;
+        private final String entryName;
+        private final boolean inZip;
+
+        private ClassLocation(File file, String entryName, boolean inZip) {
+            this.file = file;
+            this.entryName = entryName;
+            this.inZip = inZip;
+        }
+    }
+
     private class CustomClassWriter extends ClassWriter {
         public CustomClassWriter(int flags) {
             super(flags);
@@ -247,16 +548,15 @@ public class Obfuscator {
             if (type1.equals("java/lang/Object") || type2.equals("java/lang/Object")) {
                 return "java/lang/Object";
             }
+            if (type1.startsWith("[") || type2.startsWith("[")) {
+                return getCommonArrayType(type1, type2);
+            }
 
-            ClassNode class1 = classes.get(type1);
-            ClassNode class2 = classes.get(type2);
-
-            if (class1 == null || class2 == null) {
-                try {
-                    return super.getCommonSuperClass(type1, type2);
-                } catch (Exception e) {
-                    return "java/lang/Object";
-                }
+            ClassInfo info1 = getClassInfo(type1);
+            ClassInfo info2 = getClassInfo(type2);
+            if (info1 == null || info2 == null) {
+                warnMissingType(info1 == null ? type1 : type2);
+                return "java/lang/Object";
             }
 
             if (isAssignableFrom(type1, type2)) {
@@ -266,44 +566,100 @@ public class Obfuscator {
                 return type2;
             }
 
-            String current = class1.superName;
+            String current = info1.superName;
             while (current != null && !current.equals("java/lang/Object")) {
                 if (isAssignableFrom(current, type2)) {
                     return current;
                 }
-                ClassNode currentNode = classes.get(current);
-                if (currentNode == null) {
+                ClassInfo currentInfo = getClassInfo(current);
+                if (currentInfo == null) {
                     break;
                 }
-                current = currentNode.superName;
+                current = currentInfo.superName;
+            }
+
+            Set<String> interfaces = new LinkedHashSet<>();
+            collectInterfaces(type1, interfaces, new HashSet<>());
+            for (String iface : interfaces) {
+                if (isAssignableFrom(iface, type2)) {
+                    return iface;
+                }
             }
 
             return "java/lang/Object";
         }
 
-        private boolean isAssignableFrom(String type1, String type2) {
-            if (type1.equals(type2)) {
-                return true;
+        private String getCommonArrayType(String type1, String type2) {
+            int dims1 = arrayDimensions(type1);
+            int dims2 = arrayDimensions(type2);
+            if (dims1 == dims2 && dims1 > 0
+                    && type1.endsWith(";") && type2.endsWith(";")) {
+                String element1 = type1.substring(dims1 + 1, type1.length() - 1);
+                String element2 = type2.substring(dims2 + 1, type2.length() - 1);
+                if (element1.equals(element2)) {
+                    return type1;
+                }
+                String common = getCommonSuperClass(element1, element2);
+                if (!common.equals("java/lang/Object")) {
+                    return "[".repeat(dims1) + "L" + common + ";";
+                }
             }
+            return "java/lang/Object";
+        }
 
-            ClassNode class2 = classes.get(type2);
-            if (class2 == null) {
+        private int arrayDimensions(String type) {
+            int count = 0;
+            while (count < type.length() && type.charAt(count) == '[') {
+                count++;
+            }
+            return count;
+        }
+
+        private boolean isAssignableFrom(String target, String type) {
+            return isAssignableFrom(target, type, new HashSet<>());
+        }
+
+        private boolean isAssignableFrom(String target, String type, Set<String> visited) {
+            if (type == null) {
                 return false;
             }
-
-            if (type1.equals(class2.superName)) {
+            if (target.equals(type) || "java/lang/Object".equals(target)) {
                 return true;
             }
-
-            if (class2.interfaces != null && class2.interfaces.contains(type1)) {
+            if (!visited.add(type)) {
+                return false;
+            }
+            ClassInfo info = getClassInfo(type);
+            if (info == null) {
+                return false;
+            }
+            if (info.superName != null && isAssignableFrom(target, info.superName, visited)) {
                 return true;
             }
-
-            if (class2.superName != null) {
-                return isAssignableFrom(type1, class2.superName);
+            for (String iface : info.interfaces) {
+                if (isAssignableFrom(target, iface, visited)) {
+                    return true;
+                }
             }
-
             return false;
+        }
+
+        private void collectInterfaces(String type, Set<String> result, Set<String> visited) {
+            if (type == null || !visited.add(type)) {
+                return;
+            }
+            ClassInfo info = getClassInfo(type);
+            if (info == null) {
+                return;
+            }
+            if (info.superName != null) {
+                collectInterfaces(info.superName, result, visited);
+            }
+            for (String iface : info.interfaces) {
+                if (result.add(iface)) {
+                    collectInterfaces(iface, result, visited);
+                }
+            }
         }
     }
 }

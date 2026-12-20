@@ -51,6 +51,7 @@ public class Main {
         boolean enabledExpression = false;
         boolean enabledZipComment = false;
         Long seed = null;
+        java.util.List<String> classpath = new java.util.ArrayList<>();
 
         for (int i = 2; i < args.length; i++) {
             String arg = args[i];
@@ -91,6 +92,9 @@ public class Main {
                     printUsage("Invalid number for --seed");
                     return null;
                 }
+            } else if (arg.equalsIgnoreCase("--classpath") || arg.equalsIgnoreCase("--libs")) {
+                if (i + 1 >= args.length) return null;
+                classpath.add(args[++i]);
             }
 
             // без параметров
@@ -126,7 +130,9 @@ public class Main {
                 anyTransformerSpecified = true;
             } else if (!arg.equalsIgnoreCase("--names-length")
                     && !arg.equalsIgnoreCase("--zip-comment-text")
-                    && !arg.equalsIgnoreCase("--seed")) {
+                    && !arg.equalsIgnoreCase("--seed")
+                    && !arg.equalsIgnoreCase("--classpath")
+                    && !arg.equalsIgnoreCase("--libs")) {
                 printUsage("Unknown option: " + arg);
                 return null;
             }
@@ -149,7 +155,8 @@ public class Main {
                 enableAll || enabledExpression,
                 enableAll || enabledZipComment,
                 zipCommentText,
-                seed
+                seed,
+                classpath
         );
     }
 
@@ -168,7 +175,7 @@ public class Main {
         System.out.println("  --numbers               NumberObfuscation");
         System.out.println("  --strings               StringEncryption");
         System.out.println("  --booleans              Booleans");
-        System.out.println("  --flow                  Flow (complex boolean return expressions)");
+        System.out.println("  --flow                  Flow (opaque predicates and fake exception guards)");
         System.out.println("  --dispatcher            Dispatcher");
         System.out.println("  --shuffle               Shuffle");
         System.out.println("  --field-access          FieldAccess (field access through accessors)");
@@ -177,6 +184,8 @@ public class Main {
         System.out.println("  --zip-comment           ZipComment (jar comment)");
         System.out.println("  --zip-comment-text <t>  Zip comment text");
         System.out.println("  --seed <n>              Seed for reproducible output (default: random)");
+        System.out.println("  --classpath <path>      Extra jar/dir with dependencies for frame resolution (repeatable)");
+        System.out.println("  --libs <path>           Alias for --classpath");
         System.out.println("If no transformer options are provided, all transformers are enabled.");
     }
 }

@@ -27,4 +27,7 @@ public class ObfuscatorSettings {
 
     // null means a random seed
     private Long seed;
+
+    // extra jars/directories used to resolve class hierarchy for stack map frames
+    private java.util.List<String> classpath;
 }

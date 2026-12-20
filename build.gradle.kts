@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "me.katze225"
-version = "1.0.1"
+version = "1.1"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
