@@ -110,7 +110,28 @@ Looks in `libs/` and `lib/` next to the input jar for dependencies. If it can't 
 java -jar JavaObfuscator.jar input.jar output.jar --libs path/to/libs
 ```
 
-Wiki: https://github.com/katze225/JavaObfuscator/wiki/
+### Examples
+
+Paper/Bukkit plugin:
+
+```bash
+java -jar JavaObfuscator.jar PowerClans.jar PowerClans-obf.jar --libs "target/libs/*"
+```
+
+Fabric mod:
+
+```bash
+java -jar JavaObfuscator.jar build/libs/mymod.jar build/libs/mymod-obf.jar \
+  --libs "libs/*" --libs "$HOME/.gradle/caches/fabric-loom"
+```
+
+Minecraft client (MCP / custom client):
+
+```bash
+java -jar JavaObfuscator.jar MyClient.jar MyClient-obf.jar \
+  --libs "libs/*" --libs "lib/*" --libs "jars/*"
+```
+
 
 ## Author
 [@core2k21](https://t.me/core2k21)
